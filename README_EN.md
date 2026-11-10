@@ -1,7 +1,10 @@
 # GitHub Actions
 
-> OSS repository uses and maintained GitHub Actions "reusable workflows" and "composite actions".
+> Reusable workflows and composite actions used by OSS repositories.
+> Covers versioning, releases (NuGet / UPM / Godot), Unity / .NET CI, and benchmark dispatching.
 >
+> Call a reusable workflow from your repository with `uses: TeamMoirai/GitHubActions/.github/workflows/<workflow>.yaml@master`,
+> and a composite action with `uses: TeamMoirai/GitHubActions/.github/actions/<action>@master`.
 
 [![actions lint](https://github.com/TeamMoirai/GitHubActions/actions/workflows/_actions-lint.yaml/badge.svg)](https://github.com/TeamMoirai/GitHubActions/actions/workflows/_actions-lint.yaml)
 [![Readme_CN](https://img.shields.io/badge/README-中文-red)](https://github.com/TeamMoirai/GitHubActions/blob/master/README.md)
@@ -19,7 +22,7 @@
 # 📖 Table of Contents
 
 - [🔑 Required Secrets](#-required-secrets)
-- [♻️ Reusable workflows](#-reusable-workflows)
+- [♻️ Reusable Workflows](#-reusable-workflows)
   - [clean-packagejson-branch](#clean-packagejson-branch)
   - [create-release](#create-release)
   - [dd-event-post](#dd-event-post)
@@ -27,8 +30,14 @@
   - [prevent-github-change](#prevent-github-change)
   - [stale-issue](#stale-issue)
   - [update-packagejson](#update-packagejson)
+  - [benchmark-loader](#benchmark-loader)
+  - [benchmark-execute](#benchmark-execute)
+  - [benchmark-cleanup](#benchmark-cleanup)
+  - [actions-timeline](#actions-timeline)
+- [🛠️ TeamMoiraiActions CLI](#-teammoiraiactions-cli)
   - [validate-tag](#validate-tag)
-- [🎬 Actions](#-actions)
+- [🎬 Composite Actions](#-composite-actions)
+  - [benchmark-progress-comment](#benchmark-progress-comment)
   - [benchmark-runnable](#benchmark-runnable)
   - [check-metas](#check-metas)
   - [checkout](#checkout)
@@ -46,13 +55,13 @@ Some workflows require GitHub Secrets to be configured in the repository setting
 
 | Secret Name | Used By | Description |
 | ---- | ---- | ---- |
-| `NUGET_KEY` | `create-release` | NuGet.org API key for pushing packages |
+| `NUGET_KEY` | `create-release` | NuGet.org API key for pushing packages (only used when `nuget-push: true`) |
 | `DD_API_KEY` | `dd-event-post` | Datadog API key for posting events |
 | `ACTIONBOT_APPID` | `update-packagejson` | GitHub App ID for bot token authentication |
 | `ACTIONBOT_PRIVATE_KEY` | `update-packagejson` | GitHub App private key for bot token authentication |
-| `AZURE_OIDC_CLIENTID` | `benchmark-cleanup`, `benchmark-execute` | Azure AD application client ID (OIDC) |
-| `AZURE_OIDC_TENANTID` | `benchmark-cleanup`, `benchmark-execute` | Azure AD tenant ID (OIDC) |
-| `AZURE_OIDC_SUBSCRIPTIONID` | `benchmark-cleanup`, `benchmark-execute` | Azure subscription ID (OIDC) |
+| `AZURE_OIDC_CLIENTID` | `benchmark-cleanup`, `benchmark-execute` | Azure AD application client ID (OIDC login) |
+| `AZURE_OIDC_TENANTID` | `benchmark-cleanup`, `benchmark-execute` | Azure AD tenant ID (OIDC login) |
+| `AZURE_OIDC_SUBSCRIPTIONID` | `benchmark-cleanup`, `benchmark-execute` | Azure subscription ID (OIDC login) |
 | `BENCHMARK_VM_SSH_KEY` | `benchmark-execute` | SSH private key for connecting to benchmark VMs |
 
 > [!NOTE]
@@ -61,16 +70,35 @@ Some workflows require GitHub Secrets to be configured in the repository setting
 > [!TIP]
 > When calling reusable workflows, use `secrets: inherit` to pass repository secrets to the called workflow.
 
-# ♻️ Reusable workflows
+# ♻️ Reusable Workflows
+
+All workflows below are triggered by `workflow_call` and can be referenced from any repository:
+
+```yaml
+jobs:
+  <job-name>:
+    uses: TeamMoirai/GitHubActions/.github/workflows/<workflow>.yaml@master
+    with:
+      # inputs
+    secrets: inherit
+```
 
 ## clean-packagejson-branch
 
 > [See workflow](https://github.com/TeamMoirai/GitHubActions/blob/master/.github/workflows/clean-packagejson-branch.yaml)
 
-Delete specic github branch. Mainly used for cleanup branch created by [update-packagejson](#update-packagejson) workflow. Action has following limitation to prevent accidental deletion.
+Delete a specified GitHub branch. Mainly used for cleaning up branches created by the [update-packagejson](#update-packagejson) workflow. To prevent accidental deletion, the following limitations apply:
 
-1. Branch is NOT default branch.
-2. Branch is created & commited by github-actions[bot].
+1. The branch is NOT the default branch.
+2. The branch is created & committed by github-actions[bot].
+
+| Input | Type | Required | Description |
+| ---- | ---- | ---- | ---- |
+| `branch` | string | ✅ | Branch name to delete |
+
+| Output | Description |
+| ---- | ---- |
+| `branch-deleted` | Whether the branch was deleted (`true` / `false`) |
 
 **Sample usage**
 
@@ -93,13 +121,29 @@ jobs:
 
 > [See workflow](https://github.com/TeamMoirai/GitHubActions/blob/master/.github/workflows/create-release.yaml)
 
-Create GitHub Release, upload NuGet and upload artifact to release assets. Mainly used for NuGet and Unity release workflow.
+Create a GitHub Release, optionally push NuGet packages and upload release assets. Mainly used for NuGet and Unity release workflows.
 
 Required secrets.
 
 | SecretKey | When | Description |
 | ---- | ---- | ---- |
 | `NUGET_KEY` | `with.nuget-push` is true | This secret is required to push nupkg, snupkg to NuGet.org |
+
+| Input | Type | Required | Description |
+| ---- | ---- | ---- | ---- |
+| `tag` | string | ✅ | Git tag to create (sample `1.0.0`) |
+| `commit-id` | string | ✅ | Commit ID to checkout when creating the release & tag. Empty string uses the current ref |
+| `dry-run` | boolean | ✅ | If true, nothing is uploaded and the release is deleted with its tag 60 seconds after creation |
+| `require-validation` | boolean | Optional (default: true) | If true, tag validation failure fails the workflow |
+| `release-format` | string | Optional (default: `v{0}`) | Release title format, e.g. `Ver.{0}` → `Ver.1.0.0`, `{0}` → no prefix |
+| `release-upload` | boolean | Optional (default: false) | If true, upload `release-asset-path` to the release assets |
+| `release-asset-path` | string | Optional | List of asset paths to upload (newline separated) |
+| `download-run-id` | string | Optional | Download artifacts from the specified workflow run (default: current run) |
+| `nuget-push` | boolean | Optional (default: false) | If true, push nupkg, snupkg using `NUGET_KEY` |
+| `nuget-path` | string | Optional | Glob list of NuGet package paths (newline separated) |
+
+> [!WARNING]
+> `nuget-push` and `nuget-path` are marked as **DEPRECATED** in the workflow. Prefer writing your own NuGet Trusted Publishing push step in your workflow instead. The existing API key based push still works.
 
 **Sample usage**
 
@@ -132,7 +176,7 @@ jobs:
     secrets: inherit
 ```
 
-Change release name not to use `Ver.` prefix.
+Change the release title format (default `v{0}`, here without a prefix).
 
 ```yaml
 name: Build-Release
@@ -155,14 +199,14 @@ jobs:
     with:
       commit-id: ''
       tag: ${{ inputs.tag }}
-      dry-run: ${{ inputs.dry-run }} # if true, delete tag after Release creation & 60s later.
+      dry-run: ${{ inputs.dry-run }}
       nuget-push: false
       release-upload: false
       release-format: '{0}'
     secrets: inherit
 ```
 
-Download other workflows artifacts to upload to release assets.
+Download other workflow's artifacts to upload to release assets.
 
 ```yaml
 name: Build-Release
@@ -185,7 +229,7 @@ jobs:
     with:
       commit-id: ''
       tag: ${{ inputs.tag }}
-      dry-run: ${{ inputs.dry-run }} # if true, delete tag after Release creation & 60s later.
+      dry-run: ${{ inputs.dry-run }}
       nuget-push: false
       release-upload: true
       release-asset-path: |
@@ -237,7 +281,7 @@ jobs:
     with:
       commit-id: ''
       tag: ${{ inputs.tag }}
-      dry-run: ${{ inputs.dry-run }} # if true, delete tag after Release creation & 60s later.
+      dry-run: ${{ inputs.dry-run }}
       nuget-push: true
       release-upload: false
     secrets: inherit                 # to allow workflow to access NUGET_KEY secret
@@ -322,7 +366,7 @@ jobs:
     with:
       commit-id: ${{ needs.update-packagejson.outputs.sha }}
       tag: ${{ inputs.tag }}
-      dry-run: ${{ inputs.dry-run }} # if true, delete tag after Release creation & 60s later.
+      dry-run: ${{ inputs.dry-run }}
       nuget-push: true
       release-upload: true
       release-asset-path: |
@@ -342,12 +386,11 @@ jobs:
       branch: ${{ needs.update-packagejson.outputs.branch-name }}
 ```
 
-
 ## dd-event-post
 
 > [See workflow](https://github.com/TeamMoirai/GitHubActions/blob/master/.github/workflows/dd-event-post.yaml)
 
-Post Datadog event.
+Post an event to Datadog. By default it posts a Pull Request merged event. All inputs are customizable.
 
 Required secrets.
 
@@ -355,7 +398,13 @@ Required secrets.
 | ---- | ---- |
 | `DD_API_KEY` | Datadog API key for posting events |
 
-1. Use for Pull Request Merge event.
+| Input | Type | Required | Description |
+| ---- | ---- | ---- | ---- |
+| `title` | string | Optional | Event title |
+| `text` | string | Optional | Event text |
+| `event` | string | Optional | Event type (default: `pr-merged`) |
+| `additional-tags` | string | Optional | Additional tags, space separated. example: `tag1:value1 tag2:value2` |
+| `alert-type` | string | Optional | Alert type: error, warning, info, success, etc. (default: `info`) |
 
 **Sample usage**
 
@@ -377,7 +426,19 @@ jobs:
 
 > [See workflow](https://github.com/TeamMoirai/GitHubActions/blob/master/.github/workflows/increment-version.yaml)
 
-Update specified version file with incremented version. Mainly used for [post-release workflow](https://github.com/TeamMoirai/GitHubActions/blob/master/.github/workflows/_post-release.yaml).
+Increment a version by major / minor / patch and generate a new version string. Mainly used for the [post-release workflow](https://github.com/TeamMoirai/GitHubActions/blob/master/.github/workflows/_post-release.yaml).
+
+| Input | Type | Required | Description |
+| ---- | ---- | ---- | ---- |
+| `tag` | string | ✅ | Base version string (sample `1.0.0`) |
+| `type` | string | ✅ | Increment type: `major` / `minor` / `patch` |
+| `ref` | string | Optional | Checkout ref |
+| `prefix` | string | Optional | Version prefix (sample `v` → `v1.0.0`) |
+| `suffix` | string | Optional | Version suffix (sample `-dev` → `1.0.1-dev`) |
+
+| Output | Description |
+| ---- | ---- |
+| `version` | New incremented version string |
 
 **Sample usage**
 
@@ -418,14 +479,13 @@ jobs:
       tag: ${{ needs.new-version.outputs.version }}
       use-bot-token: false # false to use GITHUB_TOKEN, true to use GitHub App token
       dry-run: false
-
 ```
 
 ## prevent-github-change
 
 > [See workflow](https://github.com/TeamMoirai/GitHubActions/blob/master/.github/workflows/prevent-github-change.yaml)
 
-Prevent fork users to change files triggered by. Only Organization contributors can change these files.
+Prevent pull requests from fork repositories from changing the `.github` yaml / yml files (the workflow watches those paths on the master branch itself, and can also be reused via `workflow_call` for custom paths). The check fails when a fork PR touches the protected files.
 
 **Sample usage**
 
@@ -444,16 +504,13 @@ jobs:
     uses: TeamMoirai/GitHubActions/.github/workflows/prevent-github-change.yaml@master
 ```
 
-
 ## stale-issue
 
 > [See workflow](https://github.com/TeamMoirai/GitHubActions/blob/master/.github/workflows/stale-issue.yaml)
 
-Stale issue and PRs.
-Mainly used for Issue/PR management.
+Mark stale issues and PRs. Based on [actions/stale](https://github.com/actions/stale): issues/PRs inactive for 180 days get the `stale` label and are closed 30 days later; items labeled `wip` are exempt and the label is removed on new activity.
 
 **Sample usage**
-
 
 ```yaml
 name: "Close stale issues"
@@ -475,7 +532,7 @@ jobs:
 
 > [See workflow](https://github.com/TeamMoirai/GitHubActions/blob/master/.github/workflows/update-packagejson.yaml)
 
-Update specified `Unity package.json` and `Godot plugin.cfg` version with tag version. Mainly used for UPM and Godot plugin release workflow.
+Update `package.json` (Unity UPM), `plugin.cfg` (Godot) and `Directory.Build.props` with the specified version, supporting multi-line paths, then commit. Mainly used for UPM and Godot plugin release workflows.
 
 Required secrets (when `use-bot-token` is true).
 
@@ -484,7 +541,23 @@ Required secrets (when `use-bot-token` is true).
 | `ACTIONBOT_APPID` | GitHub App ID for bot token authentication |
 | `ACTIONBOT_PRIVATE_KEY` | GitHub App private key for bot token authentication |
 
-Consider use GitHub App token, when your repository want's restrict direct push to default branch.
+| Input | Type | Required | Description |
+| ---- | ---- | ---- | ---- |
+| `file-path` | string | ✅ | File paths to update. Multi-line supported. Supported files are `package.json`, `plugin.cfg` and `Directory.Build.props` |
+| `tag` | string | ✅ | Version to write (sample `1.0.0`) |
+| `dry-run` | boolean | ✅ | If true, commit/push to the `test-release/{tag}` branch instead of the current branch |
+| `ref` | string | Optional | Checkout ref (default: current ref) |
+| `require-validation` | boolean | Optional (default: true) | Validate the version with [validate-tag](#validate-tag) first |
+| `use-bot-token` | boolean | Optional (default: false) | If true, use a GitHub App token for git authentication |
+| `dotnet-run-path` | string | Optional | Additional `dotnet run` project paths (multi-line). Arguments are always `--version "{tag}"` |
+
+| Output | Description |
+| ---- | ---- |
+| `sha` | Git commit SHA after the version has changed |
+| `branch-name` | Created branch name (`test-release/{tag}` for dry-run) |
+| `is-branch-created` | Whether a branch was created (`true` / `false`) |
+
+Consider using a GitHub App token when your repository restricts direct pushes to the default branch.
 
 ```yaml
 jobs:
@@ -500,7 +573,7 @@ jobs:
       dry-run: ${{ inputs.dry-run }}
 ```
 
-If you want to run dotnet run during workflow, you can specify `dotnet-run-path` input. Make sure arguments are always `--version "{tag}"`.
+If you want to run `dotnet run` during the workflow, specify the `dotnet-run-path` input. Arguments are always `--version "{tag}"`.
 
 ```yaml
 jobs:
@@ -513,7 +586,7 @@ jobs:
       file-path: ./Sandbox/Sandbox.Unity/Assets/Plugins/Foo/package.json
       # you can write multi path.
       dotnet-run-path: |
-        ./Sandbox/Sandbox.Console/Sandbox.Console.csproj
+        ./Sandbox/ConsoleApp/ConsoleApp.csproj
       tag: ${{ inputs.tag }}
       use-bot-token: false
       dry-run: ${{ inputs.dry-run }}
@@ -546,7 +619,7 @@ jobs:
       # you can write multi path.
       file-path: |
         ./Sandbox/Sandbox.Unity/Assets/Plugins/Foo/package.json
-        ./Sandbox/Sandbox.Godot/addons/Foo/plguin.cfg
+        ./Sandbox/Sandbox.Godot/addons/Foo/plugin.cfg
         ./Sandbox/Directory.Build.props
       tag: ${{ inputs.tag }}
       use-bot-token: false # false to use GITHUB_TOKEN, true to use GitHub App token
@@ -571,13 +644,131 @@ jobs:
       branch: ${{ needs.update-packagejson.outputs.branch-name }}
 ```
 
+## benchmark-loader
+
+> [See workflow](https://github.com/TeamMoirai/GitHubActions/blob/master/.github/workflows/benchmark-loader.yaml)
+> · [Config spec](README.BENCHMARK.md)
+
+Benchmark dispatch entry point (Loader mode). First checks whether the actor is allowed to run benchmarks via [benchmark-runnable](#benchmark-runnable), then converts the loader config YAML into a `{benchmarkName, branch, config}` matrix to dispatch benchmarks for multiple branches. The GitHub Actions `schedule` event only triggers on the default branch, which is why multi-branch benchmarks go through the loader config.
+
+| Input | Type | Required | Description |
+| ---- | ---- | ---- | ---- |
+| `benchmark-name-prefix` | string | ✅ | Benchmark name prefix |
+| `benchmark-config-path` | string | ✅ | Loader config YAML file path |
+
+| Output | Description |
+| ---- | ---- |
+| `is-benchmarkable` | Whether the actor is authorized to run benchmarks (`true` / `false`) |
+| `matrix` | Generated `{include: [{benchmarkName, branch, config}]}` matrix JSON |
+
+**Sample usage**
+
+```yaml
+jobs:
+  load:
+    uses: TeamMoirai/GitHubActions/.github/workflows/benchmark-loader.yaml@master
+    with:
+      benchmark-name-prefix: benchmark
+      benchmark-config-path: .github/benchmark-loader.yaml
+    secrets: inherit
+
+  execute:
+    needs: [load]
+    if: ${{ needs.load.outputs.is-benchmarkable == 'true' }}
+    strategy:
+      matrix: ${{ fromJson(needs.load.outputs.matrix) }}
+    uses: TeamMoirai/GitHubActions/.github/workflows/benchmark-execute.yaml@master
+    with:
+      benchmark-name: ${{ matrix.benchmarkName }}
+      benchmark-config-path: ${{ matrix.config }}
+      branch: ${{ matrix.branch }}
+    secrets: inherit
+```
+
+## benchmark-execute
+
+> [See workflow](https://github.com/TeamMoirai/GitHubActions/blob/master/.github/workflows/benchmark-execute.yaml)
+> · [Config spec](README.BENCHMARK.md)
+
+Run benchmarks on Azure Dev Center (ADE) virtual machines: converts the benchmark config YAML into a matrix, then for each matrix entry creates VMs, installs .NET / apt packages, clones the repository, starts the Server and runs the Client, reporting progress on the PR / Issue via [benchmark-progress-comment](#benchmark-progress-comment). See [README.BENCHMARK.md](README.BENCHMARK.md) for the config file format.
+
+Required secrets: `AZURE_OIDC_CLIENTID`, `AZURE_OIDC_TENANTID`, `AZURE_OIDC_SUBSCRIPTIONID`, `BENCHMARK_VM_SSH_KEY` (see [Required Secrets](#-required-secrets)).
+
+| Input | Type | Required | Description |
+| ---- | ---- | ---- | ---- |
+| `benchmark-name` | string | ✅ | Name of the benchmark environment |
+| `benchmark-config-path` | string | ✅ | Benchmark config YAML file path |
+| `branch` | string | ✅ | Branch name to checkout |
+| `benchmark-catalog` | string | Optional (default: `pulumi`) | Benchmark catalog name |
+| `benchmark-definition-name` | string | Optional (default: `Benchmark`) | Benchmark catalog's definition name |
+| `benchmark-devcenter` | string | Optional (default: `ade-devcenter-jp`) | Benchmark devcenter name |
+| `benchmark-environment` | string | Optional (default: `benchmark`) | Benchmark environment name |
+| `benchmark-project` | string | Optional (default: `ade-project-jp`) | Benchmark project name |
+
+## benchmark-cleanup
+
+> [See workflow](https://github.com/TeamMoirai/GitHubActions/blob/master/.github/workflows/benchmark-cleanup.yaml)
+
+Scheduled (hourly) cleanup of failed or expired benchmark environments (Azure ADE). Can also be triggered manually via `workflow_call` or `workflow_dispatch`. Expired environments are always deleted regardless of `state`.
+
+| Input | Type | Required | Description |
+| ---- | ---- | ---- | ---- |
+| `state` | string | Optional (default: `Failed`) | Deletion target benchmark state: `Failed` / `Succeeded` / `All` |
+| `try-redeploy` | boolean | Optional (default: false) | Try redeploy before deletion |
+| `no-delete` | boolean | Optional (default: false) | Skip deletion, only update the environment |
+
+## actions-timeline
+
+> [See workflow](https://github.com/TeamMoirai/GitHubActions/blob/master/.github/workflows/actions-timeline.yaml)
+
+Show the job timeline on the workflow page (wrapper of [Kesin11/actions-timeline](https://github.com/Kesin11/actions-timeline)).
+
+| Secret | Required | Description |
+| ---- | ---- | ---- |
+| `github-token` | ✅ | GitHub API token |
+
+**Sample usage**
+
+```yaml
+jobs:
+  timeline:
+    needs: [build]
+    permissions:
+      contents: read
+    uses: TeamMoirai/GitHubActions/.github/workflows/actions-timeline.yaml@master
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+```
+
+# 🛠️ TeamMoiraiActions CLI
+
+A CLI tool used internally by the reusable workflows (.NET console app, source in [src/TeamMoiraiActions](https://github.com/TeamMoirai/GitHubActions/tree/master/src/TeamMoiraiActions)). Workflows prefer the prebuilt binaries shipped in this repository (`actions/Linux-X64/`, `actions/Linux-ARM64/`) and fall back to `dotnet run` when the binary is not found:
+
+```bash
+dotnet run --project ./src/TeamMoiraiActions/TeamMoiraiActions.csproj --no-launch-profile -- <subcommand> [args]
+```
+
+Running in CI requires the `GH_REPO` and `GH_TOKEN` environment variables.
+
+| Subcommand | Description |
+| ---- | ---- |
+| `delete-branch` | Delete a Git branch |
+| `update-version` | Update versions in specified files (`package.json`, `plugin.cfg`, `Directory.Build.props`) and commit |
+| `increment-version` | Increment a version by major / minor / patch with optional prefix and suffix |
+| `validate-tag` | Validate and normalize a tag (see below) |
+| `validate-file-exists` | Validate that files exist for glob path patterns |
+| `validate-nupkg-exists` | Validate that NuGet packages exist for glob path patterns |
+| `create-release` | Create a GitHub Release and upload assets |
+| `nuget-push` | Push NuGet packages |
+| `benchmark-loader2matrix` | Convert a loader config YAML into GitHub Actions matrix JSON |
+| `benchmark-config2matrix` | Convert a benchmark config YAML into GitHub Actions matrix JSON |
+| `create-dummy` | Create dummy files for testing |
+
 ## validate-tag
 
 > [See implementation](https://github.com/TeamMoirai/GitHubActions/blob/master/src/TeamMoiraiActions/Commands/ValidateTagCommand.cs)
 
-Validate tag is newer than latest release tag.
-
-Provided by the `validate-tag` subcommand of the `TeamMoiraiActions` CLI and called internally by the [create-release](#create-release) workflow. It is **not** a standalone reusable workflow.
+Validate that a tag is newer than the latest release tag. Called internally by the [create-release](#create-release) and [update-packagejson](#update-packagejson) workflows.
 
 **Command line usage**
 
@@ -599,30 +790,54 @@ dotnet run --project ./src/TeamMoiraiActions/TeamMoiraiActions.csproj --no-launc
 
 Version comparison handles segment-wise numeric ordering (`1.0.9` vs `1.0.10`) and pre-release ordering (`alpha < beta < preview < rc < release`).
 
-# 🎬 Actions
+# 🎬 Composite Actions
+
+Reference the composite actions below with `uses: TeamMoirai/GitHubActions/.github/actions/<action>@master`.
+
+## benchmark-progress-comment
+
+> [See action](https://github.com/TeamMoirai/GitHubActions/blob/master/.github/actions/benchmark-progress-comment/action.yaml)
+
+Post and update benchmark progress comments (running / success / failed / cancelled) on a PR or Issue. Only works in event contexts that have `github.event.issue.number` (Issue / PR comments).
+
+| Input | Type | Required | Description |
+| ---- | ---- | ---- | ---- |
+| `comment` | string | ✅ | Comment to be posted |
+| `state` | string | ✅ | Benchmark state: `running` / `success` / `failed` / `cancelled` (selects the title icon) |
+| `title` | string | ✅ | Title of the comment |
+| `update` | string | ✅ | `true` edits your last comment, `false` posts a new one |
 
 ## benchmark-runnable
 
 > [See action](https://github.com/TeamMoirai/GitHubActions/blob/master/.github/actions/benchmark-runnable/action.yaml)
 
-Check if GitHub User is allow to run benchmark.
-Mainly used for benchmark CI workflow.
+Check if a GitHub user is allowed to run benchmarks.
+Mainly used for benchmark CI workflows.
 
 > [!NOTE]
-> This action is workaround for current `github.event.comment.author_association` inconsistence behavior.
-> `github.event.comment.author_association` should return `OWNER`, `MEMBER` or `CORABORATOR` for organization member, however currently it returns `CONTRIBUTOR` even actor is Org member.
-> It means `github.event.comment.author_association` can't be used to check if actor is Org member == "benchmark command allowed user" or not.
-> This action checks if actor is Benchmark allowed by the file list at `.github/benchmark-allowed-users.txt`.
+> This action is a workaround for the current `github.event.comment.author_association` inconsistent behavior.
+> `github.event.comment.author_association` should return `OWNER`, `MEMBER` or `COLLABORATOR` for organization members, however currently it returns `CONTRIBUTOR` even when the actor is an org member.
+> It means `github.event.comment.author_association` can't be used to check if the actor is an org member == "benchmark command allowed user" or not.
+> This action checks if the actor is benchmark-allowed by the file list at `.github/benchmark-allowed-users.txt`.
 > One username per line; blank lines and lines starting with `#` are ignored, and matching is case-insensitive.
 > The list file requires `actions/checkout` first. When the file is missing the action **denies** (fail closed) and emits a warning.
 
-**sample usage**
+| Input | Type | Required | Description |
+| ---- | ---- | ---- | ---- |
+| `username` | string | ✅ | Username to check |
+| `allowed-users-file` | string | Optional (default: `.github/benchmark-allowed-users.txt`) | Path, relative to the workspace, of the allowlist file |
+
+| Output | Description |
+| ---- | ---- |
+| `authorized` | Whether the user is allowed to run benchmarks (`true` / `false`) |
+
+**Sample usage**
 
 ```yaml
 name: benchmark
 
 jobs:
-  # is actor is benchmarkable
+  # check if the actor is benchmarkable
   verify:
     if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.comment.body, '/benchmark') }}
     outputs:
@@ -654,8 +869,17 @@ jobs:
 
 > [See action](https://github.com/TeamMoirai/GitHubActions/blob/master/.github/actions/check-metas/action.yaml)
 
-Check Unity .meta files are not generated.
-Mainly used for Unity CI workflow.
+Check that Unity .meta files are not generated (i.e. no uncommitted .meta files).
+Mainly used for Unity CI workflows.
+
+| Input | Type | Required | Description |
+| ---- | ---- | ---- | ---- |
+| `directory` | string | ✅ | Working directory to check |
+| `exit-on-error` | string | Optional (default: `true`) | Fail the step when a .meta is detected |
+
+| Output | Description |
+| ---- | ---- |
+| `meta-exists` | Whether an uncommitted .meta file exists (`true` / `false`) |
 
 **Sample usage**
 
@@ -674,10 +898,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      # Any actions that create .meta when it was not comitted.
+      # Any action that creates a .meta without committing it.
       - name: Unity Build
         run: touch ./Sandbox/Sandbox.Unity/Assets/Scene1.unity.meta
-      - name: Check all .meta is comitted
+      - name: Check all .meta is committed
         uses: TeamMoirai/GitHubActions/.github/actions/check-metas@master
         with:
           directory: ./Sandbox/Sandbox.Unity
@@ -687,7 +911,7 @@ jobs:
 
 > [See action](https://github.com/TeamMoirai/GitHubActions/blob/master/.github/actions/checkout/action.yaml)
 
-Wrapper of [actions/checkout](https://github.com/actions/checkout/tree/main) to offer centrlral managed checkout by sha pinning.
+Wrapper of [actions/checkout](https://github.com/actions/checkout/tree/main) to offer centrally managed checkout with SHA pinning, forcing `persist-credentials: false` to avoid leftover credentials.
 
 **Sample usage**
 
@@ -706,22 +930,21 @@ jobs:
     timeout-minutes: 15
     steps:
       # - uses: actions/checkout@v4
-      - use: TeamMoirai/GitHubActions/.github/actions/checkout@master
-      # Any actions that create .meta when it was not comitted.
+      - uses: TeamMoirai/GitHubActions/.github/actions/checkout@master
+      # Any action that creates a .meta without committing it.
       - name: Unity Build
         run: touch ./Sandbox/Sandbox.Unity/Assets/Scene1.unity.meta
-      - name: Check all .meta is comitted
+      - name: Check all .meta is committed
         uses: TeamMoirai/GitHubActions/.github/actions/check-metas@master
         with:
           directory: ./Sandbox/Sandbox.Unity
 ```
 
-
 ## download-artifact
 
 > [See action](https://github.com/TeamMoirai/GitHubActions/blob/master/.github/actions/download-artifact/action.yaml)
 
-Wrapper of [actions/download-artifact](https://github.com/actions/download-artifact/tree/main) to offer default value and consistent action versioning. Mainly used for Release artifact.
+Wrapper of [actions/download-artifact](https://github.com/actions/download-artifact/tree/main) to offer default values and consistent action versioning. Mainly used for release artifacts. Supports `name`, `path`, `pattern`, `merge-multiple`, `github-token`, `repository`, `run-id` inputs.
 
 > [!TIP]
 > See [upload-artifact](#upload-artifact) for upload.
@@ -752,12 +975,13 @@ jobs:
         run: ls -R
 ```
 
-
 ## setup-dotnet
 
 > [See action](https://github.com/TeamMoirai/GitHubActions/blob/master/.github/actions/setup-dotnet/action.yaml)
 
-Wrapper of [actions/setup-dotnet](https://github.com/actions/setup-dotnet) to offer default value and consistent action versioning and Environment variables. Mainly used for .NET CI workflow.
+Wrapper of [actions/setup-dotnet](https://github.com/actions/setup-dotnet) to offer default values, consistent action versioning and environment variables. Mainly used for .NET CI workflows.
+
+By default installs .NET 6.0.x – 10.0.x (override with `dotnet-version`, e.g. `9.0.x`) and configures `DOTNET_*` and other .NET environment variables (`skip-env: true` skips them). The `dotnet-quality` input is also supported.
 
 **Sample usage**
 
@@ -782,7 +1006,7 @@ jobs:
 
 > [See action](https://github.com/TeamMoirai/GitHubActions/blob/master/.github/actions/unity-builder/action.yaml)
 
-Build Unity projects for different platforms.
+Wrapper of [game-ci/unity-builder](https://github.com/game-ci/unity-builder) to build Unity projects for different platforms. Supports `targetPlatform`, `unityVersion` (default `auto`, read from ProjectSettings/ProjectVersion.txt), `projectPath`, `buildMethod`, `customParameters` and `versioning` inputs.
 
 **Sample usage**
 
@@ -795,14 +1019,14 @@ on:
       - main
 
 jobs:
-  dotnet-build:
+  build-unity:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       # execute scripts/Export Package
       # /opt/Unity/Editor/Unity -quit -batchmode -nographics -silent-crashes -logFile -projectPath . -executeMethod PackageExporter.Export
-      - name: Build Unity (.unitypacakge)
+      - name: Build Unity (.unitypackage)
         uses: TeamMoirai/GitHubActions/.github/actions/unity-builder@master
         with:
           projectPath: src/MyProject.Unity
@@ -816,7 +1040,9 @@ jobs:
 
 > [See action](https://github.com/TeamMoirai/GitHubActions/blob/master/.github/actions/upload-artifact/action.yaml)
 
-Wrapper of [actions/upload-artifact](https://github.com/actions/upload-artifact/tree/main) to offer default value and consistent action versioning. Mainly used for Release artifact.
+Wrapper of [actions/upload-artifact](https://github.com/actions/upload-artifact/tree/main) to offer default values and consistent action versioning. Mainly used for release artifacts.
+
+Difference from upstream: `if-no-files-found` defaults to `error` (upstream is `warn`).
 
 > [!TIP]
 > See [download-artifact](#download-artifact) for download.
